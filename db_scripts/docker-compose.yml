@@ -1,0 +1,23 @@
+version: "3.8"
+
+services:
+  #Docker database container
+  db:
+    image: docker.io/postgres:latest
+    container_name: cafe-postgres
+    restart: always
+    volumes: 
+      - "./Cafe-Data:/docker-entrypoint-initdb.d"
+    ports:
+      - "5432:5432"
+    environment:
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+  
+  #Docker adminer container
+  adminer:
+    image: docker.io/adminer
+    container_name: cafe-adminer
+    restart: always
+    ports:
+      - 8080:8080
+

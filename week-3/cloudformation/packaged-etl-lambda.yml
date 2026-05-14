@@ -1,0 +1,249 @@
+AWSTemplateFormatVersion: 2010-09-09
+Description: "MysteryShopper S3 + Lambda Cloudformation example deployment bucket\
+  \ for CF files + Lambda zip\n"
+Parameters:
+  TeamName:
+    Type: String
+    Description: Enter the Team Name in format 'team-name'
+  NetworkStackName:
+    Type: String
+    Default: project-networking
+    Description: Network stack with VPC containing Redshift instance
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/amzn2-ami-hvm-x86_64-gp2
+    Description: Automatically look up the latest AMI for Amazon Linux v2
+  EC2InstanceProfileRoleName:
+    Type: String
+    Default: de-academy-ec2-role-instance-profile
+    Description: The shared EC2 instance profile name to use
+  ipAddr:
+    Type: String
+    Description: Custom IP address for Grafana HTTP ingress rule
+    Default: 171.22.107.4
+  EC2UserData:
+    Type: String
+    Default: " !Base64 | #!/bin/bash set -e\n# Update system and install basic tools\
+      \ yum update -y yum install -y wget nano\n# Add Grafana official repo tee /etc/yum.repos.d/grafana.repo\
+      \ > /dev/null <<EOF [grafana] name=Grafana Repository baseurl=https://packages.grafana.com/oss/rpm\
+      \ repo_gpgcheck=1 enabled=1 gpgcheck=1 gpgkey=https://packages.grafana.com/gpg.key\
+      \ sslverify=1 sslcacert=/etc/pki/tls/certs/ca-bundle.crt EOF\n# Install Grafana\
+      \ yum install -y grafana\n# Configure Grafana to serve over HTTP and bind to\
+      \ all interfaces sed -i 's/;protocol = .*/protocol = http/' /etc/grafana/grafana.ini\
+      \ sed -i 's/;http_addr = .*/http_addr = 0.0.0.0/' /etc/grafana/grafana.ini sed\
+      \ -i 's/;http_port = .*/http_port = 3000/' /etc/grafana/grafana.ini\n# Start\
+      \ and enable Grafana systemctl daemon-reexec systemctl enable grafana-server\
+      \ systemctl start grafana-server "
+    Description: User data script to run on EC2 server boot
+Resources:
+  DeploymentBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName:
+        Fn::Sub: ${TeamName}-deployment-bucket
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      Tags:
+      - Key: Name
+        Value:
+          Fn::Sub: ${TeamName}-deployment-bucket
+  DeploymentBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket:
+        Ref: DeploymentBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Sid: AllowSSLRequestsOnly
+          Action: s3:*
+          Principal: '*'
+          Effect: Deny
+          Resource:
+          - Fn::Sub: arn:aws:s3:::${TeamName}-deployment-bucket
+          - Fn::Sub: arn:aws:s3:::${TeamName}-deployment-bucket/*
+          Condition:
+            Bool:
+              aws:SecureTransport: 'false'
+  CoffeeETLLambda:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName:
+        Fn::Sub: ${TeamName}-etl-lambda
+      Runtime: python3.12
+      Handler: lambda_function.lambda_handler
+      Role: arn:aws:iam::527748640302:role/lambda-execution-role
+      Timeout: 30
+      ReservedConcurrentExecutions: 5
+      Code:
+        S3Bucket: c0ff33-and-a-byt3-deployment-bucket
+        S3Key: 401b93f22924c2cc26066bc7749ae951
+      Tags:
+      - Key: Name
+        Value: coffee-etl-lambda
+      Environment:
+        Variables:
+          SSM_PARAMETER_NAME:
+            Fn::Join:
+            - _
+            - Fn::Split:
+              - '-'
+              - Fn::Sub: ${TeamName}_redshift_settings
+      VpcConfig:
+        SecurityGroupIds:
+        - Fn::ImportValue:
+            Fn::Sub: ${NetworkStackName}-VPCSGID
+        SubnetIds:
+        - Fn::ImportValue:
+            Fn::Sub: ${NetworkStackName}-PrivateSubnet0ID
+      Layers:
+      - arn:aws:lambda:eu-west-1:527748640302:layer:c0ff33-and-a-byt3-psycopg:4
+      - arn:aws:lambda:eu-west-1:336392948345:layer:AWSSDKPandas-Python312:18
+  RawDataBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName:
+        Fn::Sub: ${TeamName}-data-bucket
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      NotificationConfiguration:
+        LambdaConfigurations:
+        - Event: s3:ObjectCreated:*
+          Function:
+            Fn::GetAtt:
+            - CoffeeETLLambda
+            - Arn
+      Tags:
+      - Key: Name
+        Value:
+          Fn::Sub: ${TeamName}-data-bucket
+  RawDataBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket:
+        Ref: RawDataBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Sid: AllowSSLRequestsOnly
+          Action: s3:*
+          Principal: '*'
+          Effect: Deny
+          Resource:
+          - Fn::Sub: arn:aws:s3:::${TeamName}-data-bucket
+          - Fn::Sub: arn:aws:s3:::${TeamName}-data-bucket/*
+          Condition:
+            Bool:
+              aws:SecureTransport: 'false'
+  LambdaInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName:
+        Ref: CoffeeETLLambda
+      Principal: s3.amazonaws.com
+      SourceArn:
+        Fn::Sub: arn:aws:s3:::${TeamName}-data-bucket
+  GraphanaEc2Instance:
+    Type: AWS::EC2::Instance
+    Properties:
+      InstanceType: t2.micro
+      ImageId:
+        Ref: LatestAmiId
+      Tags:
+      - Key: Name
+        Value:
+          Fn::Sub: ${TeamName}-ec2-grafana
+      NetworkInterfaces:
+      - AssociatePublicIpAddress: true
+        DeviceIndex: '0'
+        SubnetId:
+          Fn::ImportValue:
+            Fn::Sub: ${NetworkStackName}-PublicSubnet0ID
+        GroupSet:
+        - Fn::ImportValue:
+            Fn::Sub: ${NetworkStackName}-VPCSGID
+        - Fn::GetAtt: GrafanaEC2InstanceSecurityGroup.GroupId
+      LaunchTemplate:
+        LaunchTemplateId:
+          Ref: GrafanaEC2LaunchTemplate
+        Version:
+          Fn::GetAtt:
+          - GrafanaEC2LaunchTemplate
+          - LatestVersionNumber
+  GrafanaEC2LaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName:
+        Fn::Sub: ${TeamName}-shopper-ec2-grafana-launch-template
+      VersionDescription: '01'
+      LaunchTemplateData:
+        KeyName: c0ff33-and-a-byt3
+        UserData:
+          Fn::Base64:
+            Ref: EC2UserData
+        IamInstanceProfile:
+          Name:
+            Ref: EC2InstanceProfileRoleName
+        MetadataOptions:
+          HttpEndpoint: enabled
+          HttpProtocolIpv6: disabled
+          HttpPutResponseHopLimit: 10
+          HttpTokens: optional
+          InstanceMetadataTags: enabled
+        Monitoring:
+          Enabled: true
+        BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeType: gp3
+            VolumeSize: 8
+            Encrypted: true
+            DeleteOnTermination: true
+  GrafanaEC2InstanceSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Sets ingress and egress rules for HTTP, HTTPS and SSH
+      Tags:
+      - Key: Name
+        Value:
+          Fn::Sub: ${TeamName}-shopper-ec2-grafana
+      VpcId:
+        Fn::ImportValue:
+          Fn::Sub: ${NetworkStackName}-VPCID
+      SecurityGroupIngress:
+      - IpProtocol: tcp
+        FromPort: 80
+        ToPort: 80
+        CidrIp:
+          Fn::Sub: ${ipAddr}/32
+      - IpProtocol: tcp
+        FromPort: 3000
+        ToPort: 3000
+        CidrIp: 0.0.0.0/0
+      - IpProtocol: tcp
+        FromPort: 22
+        ToPort: 22
+        CidrIp:
+          Fn::Sub: ${ipAddr}/32
+      SecurityGroupEgress:
+      - IpProtocol: tcp
+        FromPort: 80
+        ToPort: 80
+        CidrIp:
+          Fn::Sub: ${ipAddr}/32
+      - IpProtocol: tcp
+        FromPort: 3000
+        ToPort: 3000
+        CidrIp: 0.0.0.0/0
+      - IpProtocol: tcp
+        FromPort: 22
+        ToPort: 22
+        CidrIp:
+          Fn::Sub: ${ipAddr}/32

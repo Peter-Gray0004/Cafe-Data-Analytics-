@@ -1,0 +1,49 @@
+AWSTemplateFormatVersion: 2010-09-09
+Description: >
+  Creates all buckets
+
+Parameters:
+
+  TeamName: 
+    Type: String
+    Description: Enter the Team Name in format 'team-name' 
+
+Resources:
+
+  DeploymentBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub '${TeamName}-deployment-bucket'
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: True
+        BlockPublicPolicy: True
+        IgnorePublicAcls: True
+        RestrictPublicBuckets: True
+
+      Tags:
+        - Key: Name
+          Value: !Sub '${TeamName}-deployment-bucket'
+
+
+    
+  DeploymentBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref DeploymentBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: "AllowSSLRequestsOnly"
+            Action: "s3:*"
+            Principal: "*"
+            Effect: "Deny"
+            Resource:
+              - !Sub "arn:aws:s3:::${TeamName}-deployment-bucket"
+              - !Sub "arn:aws:s3:::${TeamName}-deployment-bucket/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+
+
+

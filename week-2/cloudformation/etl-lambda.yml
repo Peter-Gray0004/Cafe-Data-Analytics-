@@ -1,0 +1,74 @@
+AWSTemplateFormatVersion: 2010-09-09
+Description: >
+  MysteryShopper S3 + Lambda Cloudformation example deployment bucket for CF files + Lambda zip
+
+Parameters:
+  DeploymentBucketName:
+    Type: String
+    Description: The name of your S3 deployment bucket where the Lambda zip is stored
+
+  LambdaZipFileName:
+    Type: String
+    Description: The name of your Lambda zip file in the deployment bucket
+
+Resources:
+  AsoETLLambda:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: aso-a-etl-lambda
+      Runtime: python3.12
+      Handler: lambda_function.lambda_handler  # matches your file/function
+      Role: arn:aws:iam::527748640302:role/lambda-execution-role  # use instructor-provided role
+      Timeout: 30
+      ReservedConcurrentExecutions: 5
+      Code:
+        S3Bucket: !Ref DeploymentBucketName
+        S3Key: !Ref LambdaZipFileName
+      Tags:
+        - Key: Name
+          Value: aso-a-etl-lambda
+
+  RawDataBucket:
+    Type: AWS::S3::Bucket
+    DependsOn:
+      - LambdaInvokePermission
+    Properties:
+      BucketName: aso-a-raw-data-bucket
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: True
+        BlockPublicPolicy: True
+        IgnorePublicAcls: True
+        RestrictPublicBuckets: True
+      NotificationConfiguration:
+        LambdaConfigurations:
+          - Event: s3:ObjectCreated:*
+            Function: !GetAtt AsoETLLambda.Arn
+      Tags:
+        - Key: Name
+          Value: aso-a-raw-data-bucket
+
+  LambdaInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref AsoETLLambda
+      Principal: s3.amazonaws.com
+      SourceArn: !Sub arn:aws:s3:::aso-a-raw-data-bucket
+
+  RawDataBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref RawDataBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: "AllowSSLRequestsOnly"
+            Action: "s3:*"
+            Principal: "*"
+            Effect: "Deny"
+            Resource:
+              - !Sub "arn:aws:s3:::aso-a-raw-data-bucket"
+              - !Sub "arn:aws:s3:::aso-a-raw-data-bucket/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
